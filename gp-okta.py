@@ -32,6 +32,8 @@ from __future__ import print_function
 import argparse, base64, getpass, io, os, re, shlex, signal, subprocess, sys, tempfile, time, traceback
 import requests
 from lxml import etree
+from bs4 import BeautifulSoup
+import json
 
 if sys.version_info >= (3,):
 	from urllib.parse import urlparse, urljoin  # pylint: disable=import-error
@@ -152,7 +154,7 @@ def err(s):
 	sys.exit(1)
 
 def _remx(c, v): return re.search(r'\s*' + v + r'\s*"?[=:]\s*(?:"((?:[^"\\]|\\.)*)"|\'((?:[^\'\\]|\\.)*)\')', c)
-_refx = lambda mx: to_b(mx.group(1)).decode('unicode_escape').strip()
+_refx = lambda mx: to_b(mx.group(1) if mx.group(1) is not None else mx.group(2)).decode('unicode_escape').strip()
 
 def parse_xml(xml):
 	# type: (str) -> etree._Element
@@ -364,25 +366,46 @@ def get_state_token(conf, c):
 
 def get_redirect_url(conf, c, current_url=None):
 	# type: (Conf, str, Optional[str]) -> Optional[str]
-	rx_redirect_url = _remx(c, 'redirectUri')
-	if rx_redirect_url:
-		redirect_uri = _refx(rx_redirect_url)
-		if redirect_uri.startswith('http'):
-			return redirect_uri
-	rx_base_url = _remx(c, 'baseUrl')
-	rx_from_uri = _remx(c, 'fromUri')
-	if not rx_from_uri:
-		dbg(conf.debug, 'not found', 'fromUri')
-		return None
-	from_uri = _refx(rx_from_uri)
-	if from_uri.startswith('http'):
-		return from_uri
-	if not rx_base_url:
-		dbg(conf.debug, 'not found', 'baseUri')
+	from_uri = ""
+
+	try:
+		modelDataBag = re.search(r'var\s*modelDataBag\s*=\s*\'([^\']+)\'', c).group(1)
+		modelDataBag = modelDataBag.encode('latin-1').decode('unicode_escape').encode('latin-1').decode('utf-8').strip()
+		modelDataBag = json.loads(modelDataBag)
+		print(f"DataBag {modelDataBag}", file=sys.stderr)
+		base_url = modelDataBag.get('baseUrl', '')
+		from_uri = modelDataBag.get('fromURI', '')
+	except:
+		pass
+
+	if from_uri == "":
+		soup = BeautifulSoup(c, 'html.parser')
+		try:
+			input_tag = soup.find('input', {'id': 'fromURI'})
+			from_uri = input_tag.get('value')
+			print(f"Redirect URL {from_uri}", file=sys.stderr)
+		except:
+			pass
+
+	if from_uri == "":
+		rx_base_url = re.search(r'var\s*baseUri\s*=\s*\'([^\']+)\'', c)
+		rx_from_uri = re.search(r'var\s*fromUri\s*=\s*\'([^\']+)\'', c)
+		if not rx_from_uri:
+			dbg(conf.debug, 'not found', 'fromUri')
+			return None
+		from_uri = to_n(to_b(rx_from_uri.group(1)).decode('unicode_escape').strip())
+		if from_uri.startswith('http'):
+			return from_uri#
+		if not rx_base_url:#
+			dbg(conf.debug, 'not found', 'baseUri')
 		if current_url:
 			return urljoin(current_url, from_uri)
 		return from_uri
-	base_url = _refx(rx_base_url)
+		base_url = to_n(to_b(rx_base_url.group(1)).decode('unicode_escape').strip())
+
+	if from_uri.startswith('http'):
+		return from_uri
+
 	return base_url + from_uri
 
 def parse_url(url):
